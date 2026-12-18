@@ -410,6 +410,32 @@ pub fn open(
     Ok(Opened::Container)
 }
 
+/// Opens a profile's console the way **Abrir consola** does: federating SSO,
+/// AssumeRole and CLI profiles with the session AWS CLI holds and renewing it
+/// with `browser` when it expired. Shared by the window and the terminal.
+pub fn open_profile(
+    paths: &Paths,
+    aws: Option<&aws::Aws>,
+    id: &str,
+    browser: Option<Browser>,
+    launcher: &Launcher,
+    cancel: &Cancellation,
+    waiting: &(dyn Fn() + Sync),
+) -> Result<Opened, String> {
+    open(paths, id, launcher, cancel, |catalog, profile| {
+        let aws = aws.ok_or_else(|| aws::Error::CliMissing.to_string())?;
+        let login = aws::Login {
+            browser,
+            cancel,
+            waiting,
+        };
+        let credentials = aws
+            .console_credentials(catalog, profile, login)
+            .map_err(|error| error.to_string())?;
+        federation::signin_url(&credentials, &profile.region, cancel)
+    })
+}
+
 fn read_frame(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut header = [0; 4];
     if input.read(&mut header[..1])? == 0 {

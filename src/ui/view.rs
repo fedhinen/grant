@@ -40,7 +40,7 @@ pub(super) const ORG_COLORS: [(&str, u32); 8] = [
 
 const ICON_COLORS: [u32; 5] = [SECONDARY, WHITE, INK, ACCENT, RED];
 
-const ICONS: [(&str, &str); 15] = [
+const ICONS: [(&str, &str); 16] = [
     (
         "search",
         r#"<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>"#,
@@ -81,6 +81,10 @@ const ICONS: [(&str, &str); 15] = [
     (
         "refresh",
         r#"<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>"#,
+    ),
+    (
+        "terminal",
+        r#"<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 10l2.5 2-2.5 2"/><path d="M12.5 14.5h4"/>"#,
     ),
     (
         "external",
@@ -1532,6 +1536,7 @@ impl Grant {
                         "Cada perfil puede usar otro navegador desde sus opciones. Las consolas siempre se abren en Firefox.",
                     )),
             )
+            .when(!setup, |this| this.child(self.terminal_settings(cx)))
             .when_some(self.paths.as_ref().filter(|_| !setup), |this, paths| {
                 this.child(
                     stack()
@@ -1599,6 +1604,98 @@ impl Grant {
                 .child(self.page_header(heading("Ajustes"), None, row()))
                 .child(content)
         }
+    }
+
+    /// The `grant` command for the terminal.
+    fn terminal_settings(&self, cx: &Context<Self>) -> Div {
+        use crate::cli::install::State;
+
+        let status = self.terminal.as_ref();
+        let state = status.map_or(State::Missing, |status| status.state);
+        let shells = status
+            .map(|status| {
+                status
+                    .shells
+                    .iter()
+                    .map(|shell| shell.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let (color, text) = match state {
+            State::Installed => (GREEN, format!("Instalada · {shells}")),
+            State::Outdated => (
+                AMBER,
+                "Apunta a otra copia de Grant · reinstala para usar esta".to_string(),
+            ),
+            State::Missing => (
+                SECONDARY,
+                "No instalada · añade el comando grant a zsh, bash y fish".to_string(),
+            ),
+        };
+        let enabled = self.available() && self.terminal_layout().is_some();
+        let actions = row()
+            .flex_none()
+            .when(state != State::Missing, |this| {
+                this.child(self.button(
+                    "cli-uninstall",
+                    "Desinstalar",
+                    Kind::Ghost,
+                    enabled,
+                    cx,
+                    |this, _, cx| this.set_terminal(false, cx),
+                ))
+            })
+            .child(self.button(
+                "cli-install",
+                match state {
+                    State::Missing => "Instalar",
+                    _ => "Reinstalar",
+                },
+                if state == State::Installed {
+                    Kind::Secondary
+                } else {
+                    Kind::Primary
+                },
+                enabled,
+                cx,
+                |this, _, cx| this.set_terminal(true, cx),
+            ));
+        stack()
+            .gap_2()
+            .child(group_title("Terminal"))
+            .child(
+                group().child(
+                    self.list_row("tool-grant-cli", true)
+                        .child(self.icon_tile("terminal"))
+                        .child(
+                            stack()
+                                .flex_1()
+                                .min_w_0()
+                                .child(row().child(strong("CLI de Grant")).child(dot(color)))
+                                .child(quiet(text)),
+                        )
+                        .child(actions),
+                ),
+            )
+            .child(
+                stack()
+                    .gap_1()
+                    .px_1()
+                    .child(
+                        row()
+                            .child(mono("grant <perfil>").text_color(rgb(INK)))
+                            .child(quiet("carga sus credenciales temporales en la terminal")),
+                    )
+                    .child(
+                        row()
+                            .child(mono("grant -b <perfil>").text_color(rgb(INK)))
+                            .child(quiet("abre su consola en Firefox")),
+                    )
+                    .child(quiet(
+                        "Sin perfil muestra la lista por organización. Si la sesión venció, inicia sesión con el navegador configurado y continúa.",
+                    )),
+            )
     }
 
     /// What onboarding will import from the AWS config.

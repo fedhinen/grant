@@ -2,6 +2,7 @@ mod access;
 mod aws;
 mod browser;
 mod catalog;
+mod cli;
 mod console;
 mod federation;
 mod input;
@@ -16,6 +17,9 @@ use gpui::{
 use gpui_platform::application;
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some("--cli".as_ref()) {
+        std::process::exit(cli::main(std::env::args_os().skip(2).collect()));
+    }
     if std::env::args_os().nth(1).as_deref() == Some("--firefox-native-host".as_ref()) {
         if console::native_host().is_err() {
             std::process::exit(1);

@@ -19,6 +19,7 @@ use crate::{
     aws::{self, Account, Aws, Cli, Login, Role, SessionStatus},
     browser::{Browser, Launcher},
     catalog::{self, Access, Catalog, Connection, Organization, Paths, Profile, Source},
+    cli::install::{self, Layout},
     input::Input,
     process::Cancellation,
     publication::{self, Patch, Section},
@@ -130,6 +131,8 @@ pub struct Grant {
     browsers: Vec<Browser>,
     browser_icons: HashMap<Browser, Arc<Image>>,
     launcher: Launcher,
+    /// Whether the `grant` command is installed for the terminal.
+    terminal: Option<install::Status>,
     page: Page,
     scope: Scope,
     search: Entity<Input>,
@@ -177,6 +180,7 @@ impl Grant {
             browsers: Vec::new(),
             browser_icons: HashMap::new(),
             launcher: Launcher::from_env(),
+            terminal: None,
             page: Page::Setup,
             scope: Scope::Unsorted,
             search,
@@ -253,6 +257,7 @@ impl Grant {
                 this.loaded = true;
                 this.set_cli(cli);
                 this.scan_browsers();
+                this.check_terminal();
                 this.scope = this.initial_scope();
                 this.page = if this.catalog.onboarded {
                     Page::Profiles
@@ -291,8 +296,62 @@ impl Grant {
         self.cli = cli;
     }
 
+    fn terminal_layout(&self) -> Option<Layout> {
+        self.paths
+            .as_ref()
+            .and_then(|paths| Layout::resolve(paths).ok())
+    }
+
+    fn check_terminal(&mut self) {
+        self.terminal = self
+            .terminal_layout()
+            .map(|layout| install::status(&layout));
+    }
+
+    /// Installs or removes the `grant` command for the terminal.
+    fn set_terminal(&mut self, installed: bool, cx: &mut Context<Self>) {
+        let Some(layout) = self.terminal_layout() else {
+            self.fail("No se pudo ubicar el ejecutable de Grant.");
+            return;
+        };
+        self.work(
+            if installed {
+                "Instalando la CLI…"
+            } else {
+                "Quitando la CLI…"
+            },
+            false,
+            move |_, _| {
+                if installed {
+                    install::install(&layout)
+                } else {
+                    install::uninstall(&layout)
+                }
+            },
+            move |this, status, _| {
+                this.notice = Some(Ok(if installed {
+                    format!(
+                        "CLI instalada para {}. Abre una terminal nueva para usar grant.",
+                        status
+                            .shells
+                            .iter()
+                            .map(|shell| shell.name())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    "CLI quitada. Las terminales abiertas conservan la función hasta cerrarse."
+                        .into()
+                }));
+                this.terminal = Some(status);
+            },
+            cx,
+        );
+    }
+
     fn detect(&mut self, cx: &mut Context<Self>) {
         self.scan_browsers();
+        self.check_terminal();
         self.work(
             "Comprobando AWS CLI y navegadores…",
             false,
@@ -1838,18 +1897,15 @@ impl Grant {
             "Abriendo la consola en Firefox…",
             true,
             move |cancel, waiting| {
-                crate::console::open(&paths, &id, &launcher, cancel, |catalog, profile| {
-                    let aws = aws.ok_or_else(|| aws::Error::CliMissing.to_string())?;
-                    let login = Login {
-                        browser,
-                        cancel,
-                        waiting,
-                    };
-                    let credentials = aws
-                        .console_credentials(catalog, profile, login)
-                        .map_err(|error| error.to_string())?;
-                    crate::federation::signin_url(&credentials, &profile.region, cancel)
-                })
+                crate::console::open_profile(
+                    &paths,
+                    aws.as_ref(),
+                    &id,
+                    browser,
+                    &launcher,
+                    cancel,
+                    waiting,
+                )
             },
             |this, opened, cx| {
                 this.refresh_status(cx);

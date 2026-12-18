@@ -190,6 +190,7 @@ mod tests {
             access_key_id: "ASIAFIXTURE".into(),
             secret_access_key: secret.into(),
             session_token: "IQoJb3JpZ2luX2VjE/+==".into(),
+            expiration: None,
         }
     }
 

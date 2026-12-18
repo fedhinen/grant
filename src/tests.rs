@@ -19,16 +19,16 @@ use crate::{
 const EXTERNAL: &str =
     "# config preexistente\r\n[profile otro]\r\nregion = us-east-1\r\n# comentario externo\r\n";
 
-struct Workspace {
+pub(crate) struct Workspace {
     _directory: tempfile::TempDir,
-    paths: Paths,
+    pub(crate) paths: Paths,
     cli: PathBuf,
-    catalog: Catalog,
-    connection: Connection,
+    pub(crate) catalog: Catalog,
+    pub(crate) connection: Connection,
 }
 
 impl Workspace {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let paths = Paths {
             root: directory.path().join("catalog"),
@@ -92,17 +92,17 @@ impl Workspace {
         }
     }
 
-    fn aws(&self) -> Aws {
+    pub(crate) fn aws(&self) -> Aws {
         let cli = Cli::probe(self.cli.clone(), &Cancellation::default()).unwrap();
         assert!(cli.supports_pkce());
         Aws::new(self.paths.clone(), cli, Launcher::fixture(self.log()))
     }
 
-    fn log(&self) -> PathBuf {
+    pub(crate) fn log(&self) -> PathBuf {
         self.paths.home.join("browser.log")
     }
 
-    fn launches(&self) -> Vec<String> {
+    pub(crate) fn launches(&self) -> Vec<String> {
         fs::read_to_string(self.log())
             .unwrap_or_default()
             .lines()
@@ -110,11 +110,11 @@ impl Workspace {
             .collect()
     }
 
-    fn mode(&self, mode: &str) {
+    pub(crate) fn mode(&self, mode: &str) {
         fs::write(self.paths.home.join(".grant-fixture-mode"), mode).unwrap();
     }
 
-    fn expire(&self) {
+    pub(crate) fn expire(&self) {
         let hash = sha1_smol::Sha1::from(self.connection.session.as_bytes()).digest();
         let cache = self.paths.home.join(format!(".aws/sso/cache/{hash}.json"));
         let mut contents: serde_json::Value =
@@ -123,7 +123,7 @@ impl Workspace {
         fs::write(cache, serde_json::to_vec(&contents).unwrap()).unwrap();
     }
 
-    fn profile(&self, role: &str, name: &str, browser: Option<Browser>) -> Profile {
+    pub(crate) fn profile(&self, role: &str, name: &str, browser: Option<Browser>) -> Profile {
         Profile {
             access: crate::catalog::Access::Sso,
             id: catalog::id(),
@@ -141,7 +141,7 @@ impl Workspace {
         }
     }
 
-    fn save(&mut self, profile: Profile) {
+    pub(crate) fn save(&mut self, profile: Profile) {
         let mut next = self.catalog.clone();
         next.profiles.push(profile.clone());
         publication::publish(

@@ -182,6 +182,16 @@ pub struct Credentials {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub session_token: String,
+    /// When AWS CLI reports one, the RFC 3339 time the credentials expire.
+    pub expiration: Option<String>,
+}
+
+/// What a terminal should use for a profile: its temporary credentials, or
+/// only its name when AWS CLI resolves it from permanent keys that Grant
+/// never copies into the environment.
+pub enum Terminal {
+    Temporary(Credentials),
+    Profile,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +201,8 @@ struct Exported {
     secret_access_key: String,
     #[serde(default)]
     session_token: Option<String>,
+    #[serde(default)]
+    expiration: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,7 +476,38 @@ impl Aws {
         profile: &Profile,
         login: Login<'_>,
     ) -> Result<Credentials, Error> {
-        match self.export_credentials(&profile.cli_name, login.cancel) {
+        self.renewing(catalog, profile, login, || {
+            self.export_credentials(&profile.cli_name, login.cancel)
+        })
+    }
+
+    /// Like `console_credentials`, but a profile backed by permanent keys is
+    /// handed to the terminal by name instead of being rejected.
+    pub fn terminal_credentials(
+        &self,
+        catalog: &Catalog,
+        profile: &Profile,
+        login: Login<'_>,
+    ) -> Result<Terminal, Error> {
+        self.renewing(catalog, profile, login, || {
+            match self.export_credentials(&profile.cli_name, login.cancel) {
+                Ok(credentials) => Ok(Terminal::Temporary(credentials)),
+                Err(Error::LongTermKeys) => Ok(Terminal::Profile),
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    /// Runs `operation`; when it needs an Identity Center login, signs in with
+    /// the session the profile's chain uses and runs it once more.
+    fn renewing<T>(
+        &self,
+        catalog: &Catalog,
+        profile: &Profile,
+        login: Login<'_>,
+        operation: impl Fn() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        match operation() {
             Err(error) if error.requires_sso_login() => {}
             result => return result,
         }
@@ -483,7 +526,7 @@ impl Aws {
                 .ok_or(Error::SourceAuth)?,
         };
         self.login(&connection, login)?;
-        self.export_credentials(&profile.cli_name, login.cancel)
+        operation()
     }
 
     fn export_credentials(&self, name: &str, cancel: &Cancellation) -> Result<Credentials, Error> {
@@ -512,6 +555,9 @@ impl Aws {
             access_key_id: exported.access_key_id,
             secret_access_key: exported.secret_access_key,
             session_token,
+            expiration: exported
+                .expiration
+                .filter(|time| time.parse::<Timestamp>().is_ok()),
         })
     }
 
