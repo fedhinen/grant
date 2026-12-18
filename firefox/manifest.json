@@ -1,0 +1,23 @@
+{
+  "manifest_version": 2,
+  "name": "Grant Containers",
+  "description": "Abre los accesos de Grant en contenedores de Firefox.",
+  "version": "0.2.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "grant-containers@grant.local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["nativeMessaging", "contextualIdentities", "cookies", "storage"],
+  "incognito": "not_allowed",
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "browser_action": {
+    "default_title": "Grant Containers",
+    "default_popup": "popup.html"
+  }
+}
