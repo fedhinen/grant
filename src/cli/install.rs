@@ -13,8 +13,8 @@ use std::{
 use super::shell::Shell;
 use crate::catalog::{self, Paths};
 
-const START: &str = "# >>> grant >>>";
-const END: &str = "# <<< grant <<<";
+pub(crate) const START: &str = "# >>> grant >>>";
+pub(crate) const END: &str = "# <<< grant <<<";
 const OWNED: &str = "# Generado por Grant. Se reemplaza al reinstalar la CLI desde Ajustes.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,11 +224,11 @@ pub fn uninstall(layout: &Layout) -> Result<Status, String> {
     Ok(status(layout))
 }
 
-fn read_text(path: &Path) -> Option<String> {
+pub(crate) fn read_text(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+pub(crate) fn remove(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!(
             "No se pudo quitar {}. Revisa sus permisos.",
@@ -240,7 +240,7 @@ fn remove(path: &Path) -> Result<(), String> {
 
 /// Writes a file Grant owns through a staged copy, so a shell reading it
 /// never sees half of it.
-fn write_owned(path: &Path, text: &str, mode: u32) -> Result<(), String> {
+pub(crate) fn write_owned(path: &Path, text: &str, mode: u32) -> Result<(), String> {
     let error = |_| format!("No se pudo escribir {}.", path.display());
     let directory = path.parent().ok_or_else(|| error(()))?;
     fs::create_dir_all(directory).map_err(|_| error(()))?;
@@ -256,7 +256,10 @@ fn write_owned(path: &Path, text: &str, mode: u32) -> Result<(), String> {
 
 /// Rewrites one rc file in place, following a symlink to the file it names
 /// (dotfile managers link them) and keeping its owner and permissions.
-fn edit_rc(path: &Path, edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
+pub(crate) fn edit_rc(
+    path: &Path,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), String> {
     let target = match path.canonicalize() {
         Ok(target) => target,
         Err(_) if path.symlink_metadata().is_ok() => {
@@ -289,7 +292,7 @@ fn edit_rc(path: &Path, edit: impl FnOnce(&str) -> Result<String, String>) -> Re
 }
 
 /// Removes every Grant block, leaving the rest of the file byte for byte.
-pub(super) fn strip_block(text: &str) -> Result<String, String> {
+pub(crate) fn strip_block(text: &str) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     let mut inside = false;
     for line in text.split_inclusive('\n') {

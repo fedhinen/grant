@@ -6,6 +6,7 @@ mod cli;
 mod console;
 mod federation;
 mod input;
+mod mcp;
 mod process;
 mod publication;
 mod ui;
@@ -19,6 +20,9 @@ use gpui_platform::application;
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some("--cli".as_ref()) {
         std::process::exit(cli::main(std::env::args_os().skip(2).collect()));
+    }
+    if std::env::args_os().nth(1).as_deref() == Some("--mcp".as_ref()) {
+        std::process::exit(mcp::main());
     }
     if std::env::args_os().nth(1).as_deref() == Some("--firefox-native-host".as_ref()) {
         if console::native_host().is_err() {

@@ -229,15 +229,32 @@ fn portal_path(url: &Url) -> Option<&'static str> {
     None
 }
 
-fn sso_shortcut(mut portal: Url, account: &str, role: &str) -> Option<Url> {
+/// The access portal's shortcut to a role's console, landing on
+/// `destination` when there is one.
+fn sso_shortcut(
+    mut portal: Url,
+    account: &str,
+    role: &str,
+    destination: Option<&str>,
+) -> Option<Url> {
     if !aws::valid_account(account) || !aws::valid_role(role) {
         return None;
     }
+    if let Some(destination) = destination
+        && federation::console_destination(destination)
+            .map_or(true, |url| url.as_str() != destination)
+    {
+        return None;
+    }
     portal.set_path(portal_path(&portal)?);
-    let query = form_urlencoded::Serializer::new(String::new())
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query
         .append_pair("account_id", account)
-        .append_pair("role_name", role)
-        .finish();
+        .append_pair("role_name", role);
+    if let Some(destination) = destination {
+        query.append_pair("destination", destination);
+    }
+    let query = query.finish();
     portal.set_fragment(Some(&format!("/console?{query}")));
     Some(portal)
 }
@@ -253,11 +270,18 @@ fn valid_sso(text: &str) -> bool {
         return false;
     };
     let mut pairs = form_urlencoded::parse(query.as_bytes());
-    match (pairs.next(), pairs.next(), pairs.next()) {
+    let (account, role, destination, rest) =
+        (pairs.next(), pairs.next(), pairs.next(), pairs.next());
+    let destination = match destination {
+        None => None,
+        Some((key, value)) if key == "destination" => Some(value),
+        Some(_) => return false,
+    };
+    match (account, role, rest) {
         (Some((account, id)), Some((role, name)), None)
             if account == "account_id" && role == "role_name" =>
         {
-            sso_shortcut(url.clone(), &id, &name)
+            sso_shortcut(url.clone(), &id, &name, destination.as_deref())
                 .is_some_and(|canonical| canonical.as_str() == text)
         }
         _ => false,
@@ -284,7 +308,11 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-fn portal_url(catalog: &Catalog, profile: &Profile) -> Result<String, String> {
+fn portal_url(
+    catalog: &Catalog,
+    profile: &Profile,
+    destination: Option<&Url>,
+) -> Result<String, String> {
     let connection = catalog
         .connections
         .iter()
@@ -297,19 +325,26 @@ fn portal_url(catalog: &Catalog, profile: &Profile) -> Result<String, String> {
             "Usa la URL de inicio del portal de Identity Center en la conexión SSO.".into(),
         );
     }
-    let url = sso_shortcut(portal, &profile.account_id, &profile.role)
-        .ok_or("Comprueba la URL del portal de Identity Center, la cuenta y el rol del perfil.")?;
+    let url = sso_shortcut(
+        portal,
+        &profile.account_id,
+        &profile.role,
+        destination.map(Url::as_str),
+    )
+    .ok_or("Comprueba la URL del portal de Identity Center, la cuenta y el rol del perfil.")?;
     Ok(url.into())
 }
 
-/// Opens a profile's console. `federate` turns a profile into a federated
-/// sign-in URL with the session AWS CLI already holds; it runs only when the
-/// linked Grant Containers extension can receive that URL.
+/// Opens a profile's console, on `destination` when there is one (IAM web
+/// always lands on its account's sign-in page). `federate` turns a profile
+/// into a federated sign-in URL with the session AWS CLI already holds; it
+/// runs only when the linked Grant Containers extension can receive that URL.
 pub fn open(
     paths: &Paths,
     id: &str,
     launcher: &Launcher,
     cancel: &Cancellation,
+    destination: Option<&Url>,
     federate: impl FnOnce(&Catalog, &Profile) -> Result<String, String>,
 ) -> Result<Opened, String> {
     cancel.check().map_err(|error| error.to_string())?;
@@ -330,7 +365,7 @@ pub fn open(
         (false, false) if matches!(profile.access, Access::Sso) => {
             // Without the extension a federated URL would have to pass through
             // `open`'s arguments. Use the portal shortcut in Firefox's own session.
-            let url = portal_url(&catalog, profile)?;
+            let url = portal_url(&catalog, profile, destination)?;
             launcher
                 .open(Browser::Firefox, &url, cancel)
                 .map_err(firefox_error)?;
@@ -412,7 +447,9 @@ pub fn open(
 
 /// Opens a profile's console the way **Abrir consola** does: federating SSO,
 /// AssumeRole and CLI profiles with the session AWS CLI holds and renewing it
-/// with `browser` when it expired. Shared by the window and the terminal.
+/// with `browser` when it expired. Shared by the window, the terminal and the
+/// MCP server, which can also ask for a `destination` page.
+#[allow(clippy::too_many_arguments)]
 pub fn open_profile(
     paths: &Paths,
     aws: Option<&aws::Aws>,
@@ -420,20 +457,28 @@ pub fn open_profile(
     browser: Option<Browser>,
     launcher: &Launcher,
     cancel: &Cancellation,
+    destination: Option<&Url>,
     waiting: &(dyn Fn() + Sync),
 ) -> Result<Opened, String> {
-    open(paths, id, launcher, cancel, |catalog, profile| {
-        let aws = aws.ok_or_else(|| aws::Error::CliMissing.to_string())?;
-        let login = aws::Login {
-            browser,
-            cancel,
-            waiting,
-        };
-        let credentials = aws
-            .console_credentials(catalog, profile, login)
-            .map_err(|error| error.to_string())?;
-        federation::signin_url(&credentials, &profile.region, cancel)
-    })
+    open(
+        paths,
+        id,
+        launcher,
+        cancel,
+        destination,
+        |catalog, profile| {
+            let aws = aws.ok_or_else(|| aws::Error::CliMissing.to_string())?;
+            let login = aws::Login {
+                browser,
+                cancel,
+                waiting,
+            };
+            let credentials = aws
+                .console_credentials(catalog, profile, login)
+                .map_err(|error| error.to_string())?;
+            federation::signin_url(&credentials, &profile.region, destination, cancel)
+        },
+    )
 }
 
 fn read_frame(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {

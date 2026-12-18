@@ -7,9 +7,9 @@ const REQUEST_ID = /^[0-9a-f]{32}$/;
 const ACCESS_ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const IAM = /^https:\/\/[0-9]{12}\.signin\.aws\.amazon\.com\/console\/$/;
 const FEDERATION = "https://signin.aws.amazon.com/federation";
-const REGION = "(?!cn-|us-gov-)(?:[a-z0-9]+-){2,}[a-z0-9]*[0-9]";
-const REGIONAL_CONSOLE = new RegExp(
-  `^https://(${REGION})\\.console\\.aws\\.amazon\\.com/console/home\\?region=(${REGION})$`);
+// console.aws.amazon.com or one subdomain of it: a region or a service like s3.
+const CONSOLE_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)?console\.aws\.amazon\.com$/;
+const MAX_DESTINATION = 2048;
 
 let port;
 let queue = Promise.resolve();
@@ -77,10 +77,17 @@ function validDelivery(delivery) {
     && Number.isSafeInteger(delivery.expires_at_ms);
 }
 
+// Any page of the AWS console, as Grant's federation.rs accepts it.
 function validConsole(destination) {
-  if (destination === "https://console.aws.amazon.com/") return true;
-  const match = REGIONAL_CONSOLE.exec(destination);
-  return Boolean(match) && match[1] === match[2];
+  if (typeof destination !== "string" || destination.length > MAX_DESTINATION) return false;
+  let url;
+  try {
+    url = new URL(destination);
+  } catch {
+    return false;
+  }
+  return url.href === destination && url.protocol === "https:"
+    && !url.username && !url.password && !url.port && CONSOLE_HOST.test(url.hostname);
 }
 
 // Only the canonical sign-in URL Grant builds from the CLI session.
@@ -120,9 +127,51 @@ function validDestination(delivery) {
   const params = new URLSearchParams(fragment);
   const account = params.get("account_id");
   const role = params.get("role_name");
+  const destination = params.get("destination");
+  const canonical = { account_id: account, role_name: role };
+  if (destination !== null) {
+    if (!validConsole(destination)) return false;
+    canonical.destination = destination;
+  }
   return account?.length === 12 && !/[^0-9]/.test(account)
     && role?.length >= 1 && role.length <= 64 && !/[^a-zA-Z0-9_+=,.@-]/.test(role)
-    && new URLSearchParams({ account_id: account, role_name: role }).toString() === fragment;
+    && new URLSearchParams(canonical).toString() === fragment;
+}
+
+// Containers whose federated sign-in was just opened, until a deadline in ms.
+const signingIn = new Map();
+const SIGN_IN_WAIT_MS = 5000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Whether a container already holds a console session: an aws-creds cookie
+// on the console that has not expired. Reads names, domains and expiry only.
+async function liveSession(storeId) {
+  const cookies = await browser.cookies.getAll({ storeId, name: "aws-creds" });
+  const soon = Date.now() / 1000 + 60;
+  return cookies.some(({ domain, expirationDate }) => {
+    const host = domain.replace(/^\./, "");
+    return (host === "console.aws.amazon.com" || host.endsWith(".console.aws.amazon.com"))
+      && typeof expirationDate === "number" && expirationDate > soon;
+  });
+}
+
+// A new federated sign-in replaces the container's console session and signs
+// out its open tabs. With a session in place, go straight to the destination.
+async function consoleUrl(delivery, storeId) {
+  if (delivery.kind !== "federated") return delivery.url;
+  const destination = new URL(delivery.url).searchParams.get("Destination");
+  const deadline = Math.min(signingIn.get(storeId) ?? 0, delivery.expires_at_ms - 1500);
+  let live = await liveSession(storeId);
+  while (!live && Date.now() < deadline) {
+    await sleep(250);
+    live = await liveSession(storeId);
+  }
+  if (live) return destination;
+  signingIn.set(storeId, Date.now() + SIGN_IN_WAIT_MS);
+  return delivery.url;
 }
 
 async function open(delivery) {
@@ -153,10 +202,11 @@ async function open(delivery) {
         return "open_failed";
       }
     }
+    const url = await consoleUrl(delivery, identity.cookieStoreId);
     if (delivery.expires_at_ms <= Date.now()) return "expired";
     const tab = await browser.tabs.create({
       cookieStoreId: identity.cookieStoreId,
-      url: delivery.url,
+      url,
     });
     if (tab.cookieStoreId !== identity.cookieStoreId) {
       await browser.tabs.remove(tab.id).catch(() => {});

@@ -40,7 +40,7 @@ pub(super) const ORG_COLORS: [(&str, u32); 8] = [
 
 const ICON_COLORS: [u32; 5] = [SECONDARY, WHITE, INK, ACCENT, RED];
 
-const ICONS: [(&str, &str); 16] = [
+const ICONS: [(&str, &str); 17] = [
     (
         "search",
         r#"<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>"#,
@@ -85,6 +85,10 @@ const ICONS: [(&str, &str); 16] = [
     (
         "terminal",
         r#"<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M7.5 10l2.5 2-2.5 2"/><path d="M12.5 14.5h4"/>"#,
+    ),
+    (
+        "sparkle",
+        r#"<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>"#,
     ),
     (
         "external",
@@ -1537,6 +1541,7 @@ impl Grant {
                     )),
             )
             .when(!setup, |this| this.child(self.terminal_settings(cx)))
+            .when(!setup, |this| this.child(self.agents_settings(cx)))
             .when_some(self.paths.as_ref().filter(|_| !setup), |this, paths| {
                 this.child(
                     stack()
@@ -1604,6 +1609,74 @@ impl Grant {
                 .child(self.page_header(heading("Ajustes"), None, row()))
                 .child(content)
         }
+    }
+
+    /// Grant's MCP server in the coding agents.
+    fn agents_settings(&self, cx: &Context<Self>) -> Div {
+        use crate::cli::install::State;
+
+        let enabled = self.available() && self.agents_layout().is_some();
+        let rows = self.agents.iter().enumerate().map(|(index, status)| {
+            let agent = status.agent;
+            let (color, text) = match (status.found, status.state) {
+                (_, State::Installed) => (GREEN, "Registrado".to_string()),
+                (_, State::Outdated) => (
+                    AMBER,
+                    "Apunta a otra copia de Grant · reinstala para usar esta".to_string(),
+                ),
+                (true, State::Missing) => (SECONDARY, "No registrado".to_string()),
+                (false, State::Missing) => (TERTIARY, "No encontrado en este Mac".to_string()),
+            };
+            let key = agent.name().to_lowercase().replace(' ', "-");
+            let actions = row()
+                .flex_none()
+                .when(status.state != State::Missing, |this| {
+                    this.child(self.button(
+                        format!("mcp-uninstall-{key}"),
+                        "Quitar",
+                        Kind::Ghost,
+                        enabled,
+                        cx,
+                        move |this, _, cx| this.set_agent(agent, false, cx),
+                    ))
+                })
+                .when(status.found, |this| {
+                    this.child(self.button(
+                        format!("mcp-install-{key}"),
+                        match status.state {
+                            State::Missing => "Registrar",
+                            _ => "Reinstalar",
+                        },
+                        if status.state == State::Installed {
+                            Kind::Secondary
+                        } else {
+                            Kind::Primary
+                        },
+                        enabled,
+                        cx,
+                        move |this, _, cx| this.set_agent(agent, true, cx),
+                    ))
+                });
+            self.list_row(format!("tool-mcp-{key}"), index == 0)
+                .child(self.icon_tile("sparkle"))
+                .child(
+                    stack()
+                        .flex_1()
+                        .min_w_0()
+                        .child(row().child(strong(agent.name())).child(dot(color)))
+                        .child(quiet(text)),
+                )
+                .child(actions)
+        });
+        stack()
+            .gap_2()
+            .child(group_title("Agentes (MCP)"))
+            .child(group().children(rows))
+            .child(
+                stack().gap_1().px_1().child(quiet(
+                    "Los agentes pueden listar perfiles, comprobar e iniciar sesiones y abrir páginas de la consola en Firefox. Nunca reciben credenciales.",
+                )),
+            )
     }
 
     /// The `grant` command for the terminal.

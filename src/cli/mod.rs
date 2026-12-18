@@ -4,7 +4,7 @@
 //! The installed shell function evaluates stdout, so only the export script
 //! goes there. Everything meant for the person goes to stderr.
 pub mod install;
-mod picker;
+pub(crate) mod picker;
 mod shell;
 #[cfg(test)]
 mod tests;
@@ -229,15 +229,7 @@ fn run(
     err: &mut dyn Write,
     pick: &mut Picker<'_>,
 ) -> Result<(), Failure> {
-    if publication::pending(&tools.paths)? {
-        return Err(
-            "Hay cambios del config de AWS sin terminar. Abre Grant para completarlos.".into(),
-        );
-    }
-    let catalog = tools.paths.load()?;
-    if !catalog.onboarded {
-        return Err("Abre Grant para completar la configuración inicial.".into());
-    }
+    let catalog = load_catalog(&tools.paths)?;
     let profile = choose(&catalog, options, pick)?;
     let browser = profile.browser.or(catalog.browser);
     let waiting = move || {
@@ -260,6 +252,7 @@ fn run(
                 browser,
                 &tools.launcher,
                 cancel,
+                None,
                 &waiting,
             )
             .map_err(|error| cancelled(error.into()))?;
@@ -297,6 +290,21 @@ fn run(
             Ok(())
         }
     }
+}
+
+/// The catalog as the terminal and the MCP server may use it: never while a
+/// change to the AWS config is half done or before onboarding finished.
+pub(crate) fn load_catalog(paths: &Paths) -> Result<Catalog, String> {
+    if publication::pending(paths)? {
+        return Err(
+            "Hay cambios del config de AWS sin terminar. Abre Grant para completarlos.".into(),
+        );
+    }
+    let catalog = paths.load()?;
+    if !catalog.onboarded {
+        return Err("Abre Grant para completar la configuración inicial.".into());
+    }
+    Ok(catalog)
 }
 
 /// The script for `shell` and the line that tells the person what changed.
@@ -403,7 +411,7 @@ fn choose<'a>(
 
 /// Exact CLI name first; otherwise every profile whose name in Grant matches
 /// regardless of case.
-fn resolve<'a>(catalog: &'a Catalog, name: &str) -> Vec<&'a Profile> {
+pub(crate) fn resolve<'a>(catalog: &'a Catalog, name: &str) -> Vec<&'a Profile> {
     if let Some(profile) = catalog
         .profiles
         .iter()
@@ -419,19 +427,24 @@ fn resolve<'a>(catalog: &'a Catalog, name: &str) -> Vec<&'a Profile> {
         .collect()
 }
 
-fn not_found(catalog: &Catalog, name: &str, mode: Mode) -> String {
+/// Up to five names of profiles that resemble `name`.
+fn similar(catalog: &Catalog, name: &str, mode: Mode) -> Vec<String> {
     let profiles: Vec<&Profile> = catalog
         .profiles
         .iter()
         .filter(|profile| mode == Mode::Browser || !matches!(profile.access, Access::Iam))
         .collect();
     let entries = entries(catalog, &profiles);
-    let suggestions: Vec<String> = picker::filter(&entries, name)
+    picker::filter(&entries, name)
         .into_iter()
         .take(5)
         .filter_map(|index| catalog.profile(&entries[index].id))
         .map(|profile| profile.cli_name().unwrap_or(&profile.alias).to_string())
-        .collect();
+        .collect()
+}
+
+fn not_found(catalog: &Catalog, name: &str, mode: Mode) -> String {
+    let suggestions = similar(catalog, name, mode);
     let flag = if mode == Mode::Browser { " -b" } else { "" };
     if suggestions.is_empty() {
         format!("No hay un perfil «{name}». Escribe «grant{flag}» para ver la lista.")
@@ -443,9 +456,49 @@ fn not_found(catalog: &Catalog, name: &str, mode: Mode) -> String {
     }
 }
 
+/// Finds the one profile `name` designates, for callers that cannot show the
+/// picker: an unknown or ambiguous name is an error that names candidates.
+pub(crate) fn find<'a>(catalog: &'a Catalog, name: &str) -> Result<&'a Profile, String> {
+    let name = name.trim();
+    match resolve(catalog, name).as_slice() {
+        [profile] => Ok(profile),
+        [] => {
+            let suggestions = similar(catalog, name, Mode::Browser);
+            Err(if suggestions.is_empty() {
+                format!("No hay un perfil «{name}». Usa list_profiles para ver los nombres.")
+            } else {
+                format!(
+                    "No hay un perfil «{name}». Parecidos: {}.",
+                    suggestions.join(", ")
+                )
+            })
+        }
+        several => {
+            let names: Vec<String> = several
+                .iter()
+                .map(|profile| {
+                    let group = catalog
+                        .organization_for(profile)
+                        .and_then(|id| catalog.organization(id))
+                        .map_or(UNSORTED, |org| org.name.as_str());
+                    match profile.cli_name() {
+                        Some(cli) => format!("{cli} ({group})"),
+                        None => format!("«{}» ({group})", profile.alias),
+                    }
+                })
+                .collect();
+            Err(format!(
+                "Hay {} perfiles llamados «{name}». Usa su nombre CLI: {}.",
+                several.len(),
+                names.join(", ")
+            ))
+        }
+    }
+}
+
 /// Picker entries grouped by organization in the sidebar's order, with
 /// "Sin organizar" last, and by name inside each group.
-fn entries(catalog: &Catalog, profiles: &[&Profile]) -> Vec<picker::Entry> {
+pub(crate) fn entries(catalog: &Catalog, profiles: &[&Profile]) -> Vec<picker::Entry> {
     let rank = |profile: &Profile| {
         catalog
             .organization_for(profile)

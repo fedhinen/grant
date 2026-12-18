@@ -91,6 +91,7 @@ fn iam_uses_the_catalog_then_waits_for_a_matching_one_time_receipt() {
                 "fixture-access",
                 &launcher,
                 &Cancellation::default(),
+                None,
                 unused,
             )
         });
@@ -175,6 +176,7 @@ fn sso_opens_firefox_without_a_host_and_preserves_the_account_and_role_in_the_sh
         &profile.id,
         &Launcher::fixture(launch_log.clone()),
         &Cancellation::default(),
+        None,
         unused,
     )
     .unwrap();
@@ -188,6 +190,7 @@ fn sso_opens_firefox_without_a_host_and_preserves_the_account_and_role_in_the_sh
         Url::parse(portal).unwrap(),
         &profile.account_id,
         &profile.role,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -205,6 +208,40 @@ fn sso_opens_firefox_without_a_host_and_preserves_the_account_and_role_in_the_sh
         assert!(!Kind::Sso.valid_url(&bad));
     }
     assert!(Kind::Sso.valid_url("https://ssoins-0123456789abcdef.portal.us-east-1.app.aws/#/console?account_id=012345678901&role_name=Audit"));
+
+    // A console page travels as the shortcut's destination.
+    let event =
+        "https://us-east-1.console.aws.amazon.com/cloudtrailv2/home?region=us-east-1#/events/abc";
+    let deep = sso_shortcut(
+        Url::parse(portal).unwrap(),
+        &profile.account_id,
+        &profile.role,
+        Some(event),
+    )
+    .unwrap();
+    assert_eq!(
+        deep.as_str(),
+        format!(
+            "{url}&destination=https%3A%2F%2Fus-east-1.console.aws.amazon.com%2Fcloudtrailv2%2Fhome%3Fregion%3Dus-east-1%23%2Fevents%2Fabc"
+        )
+    );
+    assert!(Kind::Sso.valid_url(deep.as_str()));
+    let opened = portal_url(
+        &paths.load().unwrap(),
+        &profile,
+        Some(&Url::parse(event).unwrap()),
+    );
+    assert_eq!(opened.unwrap(), deep.as_str());
+    assert!(
+        sso_shortcut(
+            Url::parse(portal).unwrap(),
+            &profile.account_id,
+            &profile.role,
+            Some("https://evil.test/")
+        )
+        .is_none()
+    );
+    assert!(!Kind::Sso.valid_url(&format!("{deep}&extra=1")));
 }
 
 #[test]
@@ -303,12 +340,12 @@ fn federated_unknown_and_cancelled_accesses_do_not_launch_firefox() {
     let launcher = Launcher::fixture(log.clone());
     let cancel = Cancellation::default();
     assert!(
-        open(&paths, "fixture-access", &launcher, &cancel, unused)
+        open(&paths, "fixture-access", &launcher, &cancel, None, unused)
             .unwrap_err()
             .contains("Instala el host")
     );
     assert!(
-        open(&paths, "unknown", &launcher, &cancel, unused)
+        open(&paths, "unknown", &launcher, &cancel, None, unused)
             .unwrap_err()
             .contains("ya no existe")
     );
@@ -324,6 +361,7 @@ fn federated_unknown_and_cancelled_accesses_do_not_launch_firefox() {
         "fixture-access",
         &launcher,
         &cancel,
+        None,
         |_, profile| {
             assert_eq!(profile.cli_name, "fixture");
             Err("Inicia sesión en Identity Center para continuar.".into())
@@ -333,14 +371,19 @@ fn federated_unknown_and_cancelled_accesses_do_not_launch_firefox() {
         failed.unwrap_err(),
         "Inicia sesión en Identity Center para continuar."
     );
-    let forged = open(&paths, "fixture-access", &launcher, &cancel, |_, _| {
-        Ok("https://evil.test/federation".into())
-    });
+    let forged = open(
+        &paths,
+        "fixture-access",
+        &launcher,
+        &cancel,
+        None,
+        |_, _| Ok("https://evil.test/federation".into()),
+    );
     assert_eq!(forged.unwrap_err(), CHANNEL);
 
     cancel.cancel();
     assert!(
-        open(&paths, "fixture-access", &launcher, &cancel, unused)
+        open(&paths, "fixture-access", &launcher, &cancel, None, unused)
             .unwrap_err()
             .contains("cancelada")
     );
@@ -371,6 +414,7 @@ fn a_linked_sso_access_opens_the_federated_console_in_its_container() {
                 "fixture-access",
                 &launcher,
                 &Cancellation::default(),
+                None,
                 |_, profile| {
                     assert_eq!(profile.role, "Audit");
                     Ok(FEDERATED.into())

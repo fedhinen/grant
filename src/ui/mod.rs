@@ -21,6 +21,7 @@ use crate::{
     catalog::{self, Access, Catalog, Connection, Organization, Paths, Profile, Source},
     cli::install::{self, Layout},
     input::Input,
+    mcp::install::{self as agents, Agent},
     process::Cancellation,
     publication::{self, Patch, Section},
 };
@@ -133,6 +134,8 @@ pub struct Grant {
     launcher: Launcher,
     /// Whether the `grant` command is installed for the terminal.
     terminal: Option<install::Status>,
+    /// Whether each coding agent runs Grant's MCP server.
+    agents: Vec<agents::Status>,
     page: Page,
     scope: Scope,
     search: Entity<Input>,
@@ -181,6 +184,7 @@ impl Grant {
             browser_icons: HashMap::new(),
             launcher: Launcher::from_env(),
             terminal: None,
+            agents: Vec::new(),
             page: Page::Setup,
             scope: Scope::Unsorted,
             search,
@@ -306,6 +310,51 @@ impl Grant {
         self.terminal = self
             .terminal_layout()
             .map(|layout| install::status(&layout));
+        self.agents = self
+            .agents_layout()
+            .map(|layout| agents::status(&layout))
+            .unwrap_or_default();
+    }
+
+    pub(super) fn agents_layout(&self) -> Option<agents::Layout> {
+        self.paths
+            .as_ref()
+            .and_then(|paths| agents::Layout::resolve(paths).ok())
+    }
+
+    /// Registers Grant's MCP server with a coding agent, or removes it.
+    fn set_agent(&mut self, agent: Agent, installed: bool, cx: &mut Context<Self>) {
+        let Some(layout) = self.agents_layout() else {
+            self.fail("No se pudo ubicar el ejecutable de Grant.");
+            return;
+        };
+        self.work(
+            if installed {
+                "Registrando el servidor MCP…"
+            } else {
+                "Quitando el servidor MCP…"
+            },
+            false,
+            move |_, _| {
+                if installed {
+                    agents::install(&layout, agent)
+                } else {
+                    agents::uninstall(&layout, agent)
+                }
+            },
+            move |this, statuses, _| {
+                this.notice = Some(Ok(if installed {
+                    format!(
+                        "Servidor MCP registrado en {}. Reinicia sus sesiones para ver las herramientas de Grant.",
+                        agent.name()
+                    )
+                } else {
+                    format!("Servidor MCP quitado de {}.", agent.name())
+                }));
+                this.agents = statuses;
+            },
+            cx,
+        );
     }
 
     /// Installs or removes the `grant` command for the terminal.
@@ -1904,6 +1953,7 @@ impl Grant {
                     browser,
                     &launcher,
                     cancel,
+                    None,
                     waiting,
                 )
             },
@@ -1939,22 +1989,8 @@ impl Grant {
                     cancel,
                     waiting,
                 };
-                match profile.access {
-                    Access::Sso => {
-                        let connection = catalog
-                            .connections
-                            .iter()
-                            .find(|item| item.id == profile.connection)
-                            .ok_or("Falta la conexión de Identity Center.")?;
-                        aws.verify(connection, &profile, true, login)
-                    }
-                    Access::Assume { .. } => aws.verify_assume(&catalog, &profile, login),
-                    Access::Cli { .. } => aws.verify_chain(&catalog, &profile, login),
-                    Access::Iam => {
-                        return Err("Usa Abrir consola para acceder con IAM web.".into());
-                    }
-                }
-                .map_err(|error| error.to_string())
+                aws.check(&catalog, &profile, true, login)
+                    .map_err(|error| error.to_string())
             },
             |this, identity, cx| {
                 this.notice = Some(Ok(format!(

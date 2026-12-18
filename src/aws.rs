@@ -174,6 +174,8 @@ pub struct Role {
 pub struct Identity {
     pub account: String,
     pub arn: String,
+    #[serde(default)]
+    pub user_id: String,
 }
 
 /// Temporary credentials for one console sign-in. Kept in memory only and
@@ -334,6 +336,41 @@ impl Aws {
         }
         self.login(connection, login)?;
         operation()
+    }
+
+    /// Proves a profile works the way **Renovar** does: asks AWS who it is
+    /// and checks the answer matches the profile, signing in to Identity
+    /// Center when the session its chain uses is missing or expired, and
+    /// first in any case for an SSO profile with `force_login`. IAM web
+    /// profiles have no CLI session to check.
+    pub fn check(
+        &self,
+        catalog: &Catalog,
+        profile: &Profile,
+        force_login: bool,
+        login: Login<'_>,
+    ) -> Result<Identity, Error> {
+        match profile.access {
+            Access::Sso => {
+                let connection = catalog
+                    .connections
+                    .iter()
+                    .find(|item| item.id == profile.connection)
+                    .ok_or_else(|| Error::Config("Falta la conexión de Identity Center.".into()))?;
+                self.verify(connection, profile, force_login, login)
+            }
+            Access::Iam => Err(Error::Config(
+                "Usa Abrir consola para acceder con IAM web.".into(),
+            )),
+            Access::Assume { .. } => self.verify_assume(catalog, profile, login),
+            Access::Cli { .. } => self.verify_chain(catalog, profile, login),
+        }
+    }
+
+    /// `sts get-caller-identity` for a profile as AWS CLI resolves it now.
+    /// Never signs in: an expired session comes back as an error.
+    pub fn identity(&self, profile: &Profile, cancel: &Cancellation) -> Result<Identity, Error> {
+        self.caller_identity(&profile.cli_name, cancel)
     }
 
     pub fn verify(
