@@ -100,6 +100,7 @@ const ICONS: [(&str, &str); 17] = [
 pub(super) struct Icons {
     images: HashMap<(&'static str, u32), Arc<Image>>,
     aws: Arc<Image>,
+    logo: Arc<Image>,
 }
 
 impl Icons {
@@ -123,6 +124,10 @@ impl Icons {
             aws: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
                 include_bytes!("../../assets/aws.svg").to_vec(),
+            )),
+            logo: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                include_bytes!("../../assets/logo/grant-horizontal.svg").to_vec(),
             )),
         }
     }
@@ -296,6 +301,42 @@ fn fade_in(id: impl Into<ElementId>, element: Div) -> impl IntoElement {
 }
 
 impl Grant {
+    /// Launch screen while the catalog opens: the logo, and what Grant is doing below it.
+    fn splash(&self) -> impl IntoElement {
+        let label = self.busy.as_ref().map_or("", |busy| busy.label);
+        stack()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(18.))
+            .child(
+                img(self.icons.logo.clone())
+                    // The horizontal lockup is 853 × 256.
+                    .w(px(160.))
+                    .h(px(48.))
+                    .flex_none()
+                    .object_fit(ObjectFit::Contain),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(TERTIARY))
+                    .child(label)
+                    .with_animation(
+                        "splash-status",
+                        Animation::new(Duration::from_millis(1400))
+                            .repeat()
+                            .with_easing(gpui::pulsating_between(0.45, 1.)),
+                        |this, delta| this.opacity(delta),
+                    ),
+            )
+            .with_animation(
+                "splash",
+                Animation::new(Duration::from_millis(240)).with_easing(gpui::ease_out_quint()),
+                |this, delta| this.opacity(delta),
+            )
+    }
+
     pub(super) fn available(&self) -> bool {
         self.loaded && self.busy.is_none()
     }
@@ -2888,6 +2929,7 @@ impl Render for TextTooltip {
 impl Render for Grant {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toast = self.toast(window, cx);
+        let launching = !self.loaded && self.busy.is_some();
         let content: AnyElement = if !self.loaded {
             div().into_any_element()
         } else {
@@ -2945,49 +2987,52 @@ impl Render for Grant {
             .bg(rgb(GROUND))
             .text_color(rgb(INK))
             .text_size(px(13.))
-            .when(self.page != Page::Setup, |this| {
+            .when(launching, |this| this.child(self.splash()))
+            .when(!launching && self.page != Page::Setup, |this| {
                 this.child(self.sidebar(cx))
             })
-            .child(
-                stack()
-                    .relative()
-                    .min_w_0()
-                    .flex_1()
-                    .h_full()
-                    .child(div().h(px(28.)).flex_none())
-                    .children(self.banner(cx))
-                    .child(
-                        stack()
-                            .id(("page", self.page as usize))
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_8()
-                            .pt_3()
-                            .pb(px(72.))
-                            .when(self.menu.is_some(), |this| {
-                                this.on_scroll(cx.listener(|this, _, _, cx| {
-                                    this.menu = None;
-                                    this.moving = false;
-                                    cx.notify();
-                                }))
-                            })
-                            .when(self.page == Page::Setup, |this| {
-                                this.items_center().pt(px(56.))
-                            })
-                            .child(content),
-                    )
-                    .children(toast.map(|toast| {
-                        div()
-                            .absolute()
-                            .bottom(px(20.))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(toast)
-                    })),
-            )
+            .when(!launching, |this| {
+                this.child(
+                    stack()
+                        .relative()
+                        .min_w_0()
+                        .flex_1()
+                        .h_full()
+                        .child(div().h(px(28.)).flex_none())
+                        .children(self.banner(cx))
+                        .child(
+                            stack()
+                                .id(("page", self.page as usize))
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .px_8()
+                                .pt_3()
+                                .pb(px(72.))
+                                .when(self.menu.is_some(), |this| {
+                                    this.on_scroll(cx.listener(|this, _, _, cx| {
+                                        this.menu = None;
+                                        this.moving = false;
+                                        cx.notify();
+                                    }))
+                                })
+                                .when(self.page == Page::Setup, |this| {
+                                    this.items_center().pt(px(56.))
+                                })
+                                .child(content),
+                        )
+                        .children(toast.map(|toast| {
+                            div()
+                                .absolute()
+                                .bottom(px(20.))
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .justify_center()
+                                .child(toast)
+                        })),
+                )
+            })
     }
 }
 
