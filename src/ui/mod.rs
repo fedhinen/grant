@@ -1997,7 +1997,8 @@ impl Grant {
                     cancel,
                     waiting,
                 };
-                aws.check(&catalog, &profile, true, login)
+                // The sso-session is shared: sign in only when AWS says its token is missing or expired.
+                aws.check(&catalog, &profile, false, login)
                     .map_err(|error| error.to_string())
             },
             |this, identity, cx| {
