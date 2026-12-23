@@ -134,6 +134,8 @@ pub struct Grant {
     launcher: Launcher,
     /// Whether the `grant` command is installed for the terminal.
     terminal: Option<install::Status>,
+    /// Resolved off the UI thread: it may run the user's zsh.
+    terminal_layout: Option<Layout>,
     /// Whether each coding agent runs Grant's MCP server.
     agents: Vec<agents::Status>,
     page: Page,
@@ -184,6 +186,7 @@ impl Grant {
             browser_icons: HashMap::new(),
             launcher: Launcher::from_env(),
             terminal: None,
+            terminal_layout: None,
             agents: Vec::new(),
             page: Page::Setup,
             scope: Scope::Unsorted,
@@ -249,10 +252,12 @@ impl Grant {
                 let recovery = publication::recover(&paths);
                 let catalog = paths.load()?;
                 let cli = Cli::detect(cancel);
-                Ok((paths, catalog, recovery, cli))
+                let layout = Layout::resolve(&paths).ok();
+                Ok((paths, catalog, recovery, cli, layout))
             },
-            |this, (paths, catalog, recovery, cli), cx| {
+            |this, (paths, catalog, recovery, cli, layout), cx| {
                 this.paths = Some(paths);
+                this.terminal_layout = layout;
                 this.catalog = catalog;
                 this.pending = recovery.is_err();
                 this.notice = recovery
@@ -300,10 +305,8 @@ impl Grant {
         self.cli = cli;
     }
 
-    fn terminal_layout(&self) -> Option<Layout> {
-        self.paths
-            .as_ref()
-            .and_then(|paths| Layout::resolve(paths).ok())
+    pub(super) fn terminal_layout(&self) -> Option<Layout> {
+        self.terminal_layout.clone()
     }
 
     fn check_terminal(&mut self) {
@@ -400,12 +403,17 @@ impl Grant {
 
     fn detect(&mut self, cx: &mut Context<Self>) {
         self.scan_browsers();
-        self.check_terminal();
+        let paths = self.paths.clone();
         self.work(
             "Comprobando AWS CLI y navegadores…",
             false,
-            |cancel, _| Ok(Cli::detect(cancel)),
-            |this, cli, cx| {
+            move |cancel, _| {
+                let layout = paths.and_then(|paths| Layout::resolve(&paths).ok());
+                Ok((Cli::detect(cancel), layout))
+            },
+            |this, (cli, layout), cx| {
+                this.terminal_layout = layout;
+                this.check_terminal();
                 this.set_cli(cli);
                 this.refresh_status(cx);
             },

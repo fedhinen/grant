@@ -1747,7 +1747,17 @@ impl Grant {
                 "No instalada · añade el comando grant a zsh, bash y fish".to_string(),
             ),
         };
-        let enabled = self.available() && self.terminal_layout().is_some();
+        let layout = self.terminal_layout();
+        // Shown so a wrong ZDOTDIR guess is visible before it bites.
+        let zshrc = layout.as_ref().map(|layout| {
+            let path = layout.zshrc();
+            let path = path.strip_prefix(&layout.home).map_or_else(
+                |_| path.display().to_string(),
+                |rest| format!("~/{}", rest.display()),
+            );
+            format!("zsh: {path}")
+        });
+        let enabled = self.available() && layout.is_some();
         let actions = row()
             .flex_none()
             .when(state != State::Missing, |this| {
@@ -1787,7 +1797,8 @@ impl Grant {
                                 .flex_1()
                                 .min_w_0()
                                 .child(row().child(strong("CLI de Grant")).child(dot(color)))
-                                .child(quiet(text)),
+                                .child(quiet(text))
+                                .when_some(zshrc, |this, zshrc| this.child(quiet(zshrc))),
                         )
                         .child(actions),
                 ),

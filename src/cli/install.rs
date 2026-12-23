@@ -8,10 +8,15 @@ use std::{
     io::{self, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
 };
 
 use super::shell::Shell;
-use crate::catalog::{self, Paths};
+use crate::{
+    catalog::{self, Paths},
+    process::{self, Cancellation},
+};
 
 pub(crate) const START: &str = "# >>> grant >>>";
 pub(crate) const END: &str = "# <<< grant <<<";
@@ -57,7 +62,7 @@ impl Layout {
         Ok(Self {
             home: paths.home.clone(),
             root: paths.root.join("cli"),
-            zdotdir: absolute("ZDOTDIR"),
+            zdotdir: absolute("ZDOTDIR").or_else(|| zdotdir_from_zsh(&paths.home)),
             config_home: absolute("XDG_CONFIG_HOME").unwrap_or_else(|| paths.home.join(".config")),
             login_shell: env::var("SHELL").ok().and_then(|shell| {
                 Path::new(&shell)
@@ -80,7 +85,7 @@ impl Layout {
         }
     }
 
-    fn zshrc(&self) -> PathBuf {
+    pub fn zshrc(&self) -> PathBuf {
         self.zdotdir.as_ref().unwrap_or(&self.home).join(".zshrc")
     }
 
@@ -163,6 +168,28 @@ impl Layout {
     }
 }
 
+/// Opened from the Dock, Grant does not inherit `ZDOTDIR`; users set it in
+/// `~/.zshenv`, which a non-interactive zsh reads, so ask zsh for it.
+pub(crate) fn zdotdir_from_zsh(home: &Path) -> Option<PathBuf> {
+    let mut command = Command::new("/bin/zsh");
+    // The marker skips anything .zshenv itself prints.
+    command
+        .args(["-c", "printf '\\n__GRANT__%s' \"${ZDOTDIR:-$HOME}\""])
+        .env("HOME", home)
+        .env_remove("ZDOTDIR");
+    let output = process::run(
+        command,
+        None,
+        Duration::from_secs(2),
+        &Cancellation::default(),
+        |_, _| Ok(()),
+    )
+    .ok()?;
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    let path = PathBuf::from(stdout.rsplit_once("__GRANT__")?.1);
+    (output.success && path.is_absolute() && path != home).then_some(path)
+}
+
 pub fn status(layout: &Layout) -> Status {
     let mut shells = Vec::new();
     let mut current = read_text(&layout.shim()).as_deref() == Some(&layout.shim_text());
@@ -208,8 +235,11 @@ pub fn install(layout: &Layout) -> Result<Status, String> {
 }
 
 pub fn uninstall(layout: &Layout) -> Result<Status, String> {
+    // Older versions wrote to ~/.zshrc even under ZDOTDIR.
+    let legacy = Some(layout.home.join(".zshrc")).filter(|path| *path != layout.zshrc());
     for shell in Shell::ALL {
-        for rc in layout.rc_files(shell) {
+        let legacy = legacy.clone().filter(|_| shell == Shell::Zsh);
+        for rc in layout.rc_files(shell).into_iter().chain(legacy) {
             if rc.symlink_metadata().is_ok() {
                 edit_rc(&rc, strip_block)?;
             }

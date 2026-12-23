@@ -481,3 +481,41 @@ fn a_missing_zshrc_is_created_and_a_broken_block_is_reported() {
     );
     assert!(install::strip_block("a\n# >>> grant >>>\nx\n").is_err());
 }
+
+#[test]
+fn zdotdir_set_in_zshenv_moves_the_block_and_uninstall_clears_the_old_one() {
+    let Home {
+        mut layout,
+        _directory,
+    } = home(false);
+    let zdot = layout.home.join("zdot");
+    let zshenv = layout.home.join(".zshenv");
+    // Noise a tool prints from .zshenv must not hide the answer.
+    fs::write(
+        &zshenv,
+        "echo hola\nprintf sin-salto\nexport ZDOTDIR=\"$HOME/zdot\"\n",
+    )
+    .unwrap();
+    assert_eq!(install::zdotdir_from_zsh(&layout.home), Some(zdot.clone()));
+    fs::write(&zshenv, "sleep 10\n").unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(install::zdotdir_from_zsh(&layout.home), None);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    fs::remove_file(&zshenv).unwrap();
+    assert_eq!(install::zdotdir_from_zsh(&layout.home), None);
+
+    // A block an older version left in ~/.zshrc.
+    install::install(&layout).unwrap();
+    layout.zdotdir = Some(zdot.clone());
+    install::install(&layout).unwrap();
+    assert!(
+        fs::read_to_string(zdot.join(".zshrc"))
+            .unwrap()
+            .contains(install::START)
+    );
+
+    install::uninstall(&layout).unwrap();
+    for rc in [zdot.join(".zshrc"), layout.home.join(".zshrc")] {
+        assert!(!fs::read_to_string(rc).unwrap().contains(install::START));
+    }
+}
