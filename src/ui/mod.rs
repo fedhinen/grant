@@ -741,7 +741,7 @@ impl Grant {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |weak, cx| {
             let found = executor
-                .spawn(async move { access::discover(&paths.config, &catalog) })
+                .spawn(async move { access::discover(&paths.config, &catalog, false) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.found = Some(found);
@@ -773,7 +773,7 @@ impl Grant {
             move |_, _| {
                 let mut start = base.clone();
                 start.onboarded |= onboard;
-                let found = match access::discover(&paths.config, &start) {
+                let found = match access::discover(&paths.config, &start, manual) {
                     Ok(found) => found,
                     Err(error) if onboard => {
                         paths.save(&base, &start)?;

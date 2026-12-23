@@ -18,6 +18,10 @@ pub struct Section {
     /// Grant owns the section by its marker and never rewrites its values.
     #[serde(default)]
     opaque: bool,
+    /// Ids in the `# Grant` markers of a section that an earlier catalog
+    /// owned. Adopting it replaces them with `owner`.
+    #[serde(default)]
+    orphans: Vec<String>,
 }
 
 impl Section {
@@ -36,17 +40,20 @@ impl Section {
             owner: connection.id.clone(),
             lines,
             opaque: false,
+            orphans: Vec::new(),
         }
     }
 
-    /// A section as found in the AWS config, without a Grant marker. Used as
-    /// the `before` of a patch that adopts it.
-    pub fn unmarked(name: String, lines: Vec<String>) -> Self {
+    /// A section as found in the AWS config, used as the `before` of a patch
+    /// that adopts it: unmarked, or with `orphans`, the marker ids of a
+    /// catalog this one does not know.
+    pub fn orphaned(name: String, lines: Vec<String>, orphans: Vec<String>) -> Self {
         Self {
             name,
             owner: String::new(),
             lines,
             opaque: false,
+            orphans,
         }
     }
 
@@ -57,6 +64,7 @@ impl Section {
             owner: profile.id.clone(),
             lines: Vec::new(),
             opaque: true,
+            orphans: Vec::new(),
         }
     }
 
@@ -75,6 +83,7 @@ impl Section {
             owner: profile.id.clone(),
             lines,
             opaque: false,
+            orphans: Vec::new(),
         }
     }
 
@@ -92,6 +101,7 @@ impl Section {
             owner: profile.id.clone(),
             lines,
             opaque: false,
+            orphans: Vec::new(),
         }
     }
 
@@ -266,6 +276,10 @@ fn header(line: &str) -> Option<&str> {
         .map(|(header, _)| header)
 }
 
+fn marker_id(line: &str) -> &str {
+    line.trim().trim_start_matches("# Grant ").trim()
+}
+
 fn named_header(header: &str) -> Option<(String, String)> {
     let mut parts = shlex::split(header)?.into_iter();
     let kind = parts.next()?;
@@ -317,8 +331,14 @@ fn matches(found: &Match<'_>, section: &Section) -> bool {
             .eq(section.lines.iter().map(String::as_str))
     };
     if section.owner.is_empty() {
-        // Not Grant's yet: any header spelling, no marker, the values as read.
-        return found.markers.is_empty() && values();
+        // Not Grant's yet: any header spelling, the orphan markers (none for
+        // a plain section), the values as read.
+        return found
+            .markers
+            .iter()
+            .map(|(_, line)| marker_id(line))
+            .eq(section.orphans.iter().map(String::as_str))
+            && values();
     }
     found.header == section.header()
         && found
@@ -332,8 +352,13 @@ fn matches(found: &Match<'_>, section: &Section) -> bool {
 /// Rewrites an unmarked section as Grant's: canonical header, marker, and the
 /// section's values unless it is opaque. Comments and blank lines stay.
 fn adopt(text: &str, found: &Match<'_>, after: &Section, newline: &str) -> String {
-    let values: std::collections::HashSet<_> =
-        found.values.iter().map(|(index, _)| *index).collect();
+    // Orphan markers go with the values, so the new marker is the only one.
+    let values: std::collections::HashSet<_> = found
+        .values
+        .iter()
+        .chain(&found.markers)
+        .map(|(index, _)| *index)
+        .collect();
     let mut updated = String::new();
     for (index, line) in text.split_inclusive('\n').enumerate() {
         if index == found.start {
@@ -348,7 +373,9 @@ fn adopt(text: &str, found: &Match<'_>, after: &Section, newline: &str) -> Strin
                 updated.push_str(value);
                 updated.push_str(newline);
             }
-        } else if after.opaque || !values.contains(&index) {
+        } else if !values.contains(&index)
+            || (after.opaque && !found.markers.iter().any(|(marker, _)| *marker == index))
+        {
             updated.push_str(line);
         }
     }
@@ -498,7 +525,7 @@ impl<'a> Config<'a> {
                 found
                     .markers
                     .iter()
-                    .map(|(_, line)| line.trim().trim_start_matches("# Grant ").trim().to_owned())
+                    .map(|(_, line)| marker_id(line).to_owned())
                     .collect(),
                 found
                     .values
@@ -630,7 +657,7 @@ mod tests {
             "sso_region = us-west-2".to_string(),
             "sso_start_url = https://fixture.awsapps.com/start".into(),
         ];
-        let before = Section::unmarked("sso-session grant-id".into(), lines);
+        let before = Section::orphaned("sso-session grant-id".into(), lines, Vec::new());
         let mut after = session();
         after.lines.truncate(2);
         after.lines.push("x = 1".into());
@@ -691,7 +718,7 @@ mod tests {
         let result = apply(
             text,
             &Patch {
-                before: Some(Section::unmarked("profile keys".into(), values)),
+                before: Some(Section::orphaned("profile keys".into(), values, Vec::new())),
                 after: Some(opaque.clone()),
             },
             false,

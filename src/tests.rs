@@ -418,7 +418,7 @@ fn daemon_session_is_adopted_as_a_connection_without_reading_its_cache() {
         work.connection.region, work.connection.start_url,
     ));
     fs::write(&work.paths.config, &config).unwrap();
-    let found = crate::access::discover(&work.paths.config, &work.catalog).unwrap();
+    let found = crate::access::discover(&work.paths.config, &work.catalog, false).unwrap();
     assert_eq!(found.connections, ["sealed"]);
     let sealed = found
         .catalog
@@ -864,7 +864,7 @@ fn config_is_adopted_into_connections_and_unsorted_and_stays_usable_from_the_ter
     );
     fs::write(&work.paths.config, existing + &imported).unwrap();
 
-    let found = crate::access::discover(&work.paths.config, &work.catalog).unwrap();
+    let found = crate::access::discover(&work.paths.config, &work.catalog, false).unwrap();
     assert_eq!(found.connections, ["corp"]);
     assert!(found.skipped.is_empty(), "{:?}", found.skipped);
     assert_eq!(
@@ -930,7 +930,7 @@ fn config_is_adopted_into_connections_and_unsorted_and_stays_usable_from_the_ter
         tool.id
     )));
     assert!(adopted.starts_with("# config preexistente\r\n[profile otro]\r\n# Grant "));
-    let again = crate::access::discover(&work.paths.config, &work.catalog).unwrap();
+    let again = crate::access::discover(&work.paths.config, &work.catalog, false).unwrap();
     assert!(again.is_empty() && again.skipped.is_empty());
 
     // The adopted AssumeRole renews its Identity Center source like Grant's own.
@@ -954,7 +954,7 @@ fn config_is_adopted_into_connections_and_unsorted_and_stays_usable_from_the_ter
     let config = fs::read_to_string(&work.paths.config).unwrap();
     assert!(!config.contains("[profile tool]") && !config.contains("credential_process"));
     assert!(
-        crate::access::discover(&work.paths.config, &work.catalog)
+        crate::access::discover(&work.paths.config, &work.catalog, false)
             .unwrap()
             .is_empty()
     );

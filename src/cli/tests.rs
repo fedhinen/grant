@@ -307,7 +307,7 @@ fn permanent_keys_stay_in_the_aws_config_and_the_console_writes_nothing_to_stdou
         existing + "\n[profile tool]\ncredential_process = /path/to/provider\n",
     )
     .unwrap();
-    let found = crate::access::discover(&work.paths.config, &work.catalog).unwrap();
+    let found = crate::access::discover(&work.paths.config, &work.catalog, false).unwrap();
     publication::publish(&work.paths, &work.catalog, &found.catalog, found.patches).unwrap();
     work.catalog = found.catalog;
 

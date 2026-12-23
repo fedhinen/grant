@@ -342,6 +342,8 @@ impl Discovery {
     }
 }
 
+const ORPHAN: &str = "Tiene una marca de Grant que este catálogo no conoce. Usa Volver a leer en Ajustes para recuperarla.";
+
 const SECRETS: [&str; 3] = [
     "aws_access_key_id",
     "aws_secret_access_key",
@@ -387,6 +389,8 @@ fn parse_role_arn(arn: &str) -> Option<(String, String)> {
 
 struct Candidate {
     lines: Vec<String>,
+    /// Orphan marker ids the adoption replaces.
+    markers: Vec<String>,
     values: HashMap<String, String>,
     profile: Profile,
 }
@@ -505,7 +509,10 @@ pub fn kind(profile: &Profile) -> &str {
 
 /// Finds the sections of the AWS config that Grant does not own yet and
 /// prepares their adoption. Reads only; publishing the result adopts them.
-pub fn discover(path: &Path, catalog: &Catalog) -> Result<Discovery, String> {
+/// `orphans` also adopts sections marked by a catalog this one does not know,
+/// as after losing Grant's data; only on request, since another Grant data
+/// folder may still own them.
+pub fn discover(path: &Path, catalog: &Catalog, orphans: bool) -> Result<Discovery, String> {
     let text = publication::config_text(path)?;
     let config = publication::config(&text);
     let mut next = catalog.clone();
@@ -528,13 +535,11 @@ pub fn discover(path: &Path, catalog: &Catalog) -> Result<Discovery, String> {
                 continue;
             }
         };
-        if !markers.is_empty() {
-            if !markers.iter().any(|id| catalog.connection(id).is_some()) {
-                skip(
-                    label,
-                    "Tiene una marca de Grant que este catálogo no conoce.",
-                );
-            }
+        if markers.iter().any(|id| catalog.connection(id).is_some()) {
+            continue;
+        }
+        if !markers.is_empty() && !orphans {
+            skip(label, ORPHAN);
             continue;
         }
         if catalog
@@ -580,7 +585,7 @@ pub fn discover(path: &Path, catalog: &Catalog) -> Result<Discovery, String> {
             extra,
         };
         patches.push(Patch {
-            before: Some(Section::unmarked(section, lines)),
+            before: Some(Section::orphaned(section, lines, markers)),
             after: Some(Section::session(&connection)),
         });
         next.connections.push(connection);
@@ -600,13 +605,11 @@ pub fn discover(path: &Path, catalog: &Catalog) -> Result<Discovery, String> {
                 continue;
             }
         };
-        if !markers.is_empty() {
-            if !markers.iter().any(|id| catalog.profile(id).is_some()) {
-                skip(
-                    name,
-                    "Tiene una marca de Grant que este catálogo no conoce.",
-                );
-            }
+        if markers.iter().any(|id| catalog.profile(id).is_some()) {
+            continue;
+        }
+        if !markers.is_empty() && !orphans {
+            skip(name, ORPHAN);
             continue;
         }
         // Catalog v3 referenced some SSO profiles without owning them.
@@ -657,6 +660,7 @@ pub fn discover(path: &Path, catalog: &Catalog) -> Result<Discovery, String> {
         };
         candidates.push(Candidate {
             lines,
+            markers,
             values,
             profile,
         });
@@ -714,9 +718,10 @@ pub fn discover(path: &Path, catalog: &Catalog) -> Result<Discovery, String> {
             let after = section(&attempt, profile)?
                 .ok_or("Un perfil importado necesita su sección en AWS config.")?;
             attempt_patches.push(Patch {
-                before: Some(Section::unmarked(
+                before: Some(Section::orphaned(
                     publication::profile_section(&profile.cli_name),
                     candidate.lines.clone(),
+                    candidate.markers.clone(),
                 )),
                 after: Some(after),
             });
@@ -763,7 +768,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config");
         std::fs::write(&path, text).unwrap();
-        discover(&path, catalog).unwrap()
+        discover(&path, catalog, false).unwrap()
     }
 
     fn kinds(found: &Discovery) -> Vec<(&str, &str)> {
@@ -895,5 +900,39 @@ sso_role_name = ReadOnly
         assert_eq!(profile.connection, corp.id);
         assert_eq!(profile.external_session, None);
         assert_eq!(found.patches.len(), 2);
+    }
+
+    #[test]
+    fn sections_of_a_lost_catalog_are_adopted_only_on_request() {
+        let text = "\
+[sso-session corp]
+# Grant oldsession
+sso_start_url = https://corp.awsapps.com/start
+sso_region = us-east-1
+[profile dev]
+# Grant oldprofile
+sso_session = corp
+sso_account_id = 111122223333
+sso_role_name = Admin
+";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        std::fs::write(&path, text).unwrap();
+        let skipped = discover(&path, &Catalog::default(), false).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(skipped.skipped.len(), 2);
+
+        let found = discover(&path, &Catalog::default(), true).unwrap();
+        assert_eq!(found.connections, ["corp"]);
+        assert_eq!(kinds(&found), [("dev", "Identity Center")]);
+        let adopted = publication::preview(text, &found.patches).unwrap();
+        assert!(!adopted.contains("oldsession") && !adopted.contains("oldprofile"));
+        for id in [
+            &found.catalog.connections[0].id,
+            &found.catalog.profiles[0].id,
+        ] {
+            assert_eq!(adopted.matches(&format!("# Grant {id}")).count(), 1);
+        }
+        assert_eq!(adopted.matches("# Grant ").count(), 2);
     }
 }
